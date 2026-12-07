@@ -294,6 +294,17 @@ class SoundEffects {
     });
   }
 
+  public playTimerTick(urgent: boolean = false) {
+    this.playTone(urgent ? 987.77 : 783.99, 0.08, 'sine', urgent ? 0.1 : 0.065, 0, urgent ? 1174.66 : 880);
+  }
+
+  public playTimeUp() {
+    const notes = [659.25, 587.33, 523.25, 392];
+    notes.forEach((freq, i) => {
+      this.playTone(freq, 0.22, 'triangle', 0.11, i * 0.09);
+    });
+  }
+
   public playVictory() {
     const chord = [523.25, 659.25, 783.99, 1046.5, 1318.5];
     chord.forEach((freq, i) => {

@@ -5,9 +5,11 @@ import {
   BookOpen,
   Bot,
   Check,
+  Clock,
   Compass,
   Crown,
   Eraser,
+  Hourglass,
   Lightbulb,
   Move as MoveIcon,
   Pause,
@@ -20,6 +22,7 @@ import {
   Sparkles,
   Star,
   Swords,
+  Timer,
   Trash2,
   Trophy,
   Undo2,
@@ -83,6 +86,7 @@ import {
 type ScreenState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 type AppPlayMode = GameMode | 'puzzle' | 'sandbox';
 type PuzzleSolveStatus = 'solving' | 'solved' | 'wrong';
+type TimeChallengeMode = 'off' | 'per_move' | 'full_match';
 
 interface UndoSnapshot {
   state: GameState;
@@ -102,11 +106,23 @@ function getRewardMilestoneTitle(stars: number): string {
   return 'لاعب شجاع';
 }
 
+function formatCountdown(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export default function App() {
   const dailyPuzzleIdx = useMemo(() => getDailyPuzzleIndex(), []);
   const [screen, setScreen] = useState<ScreenState>('TITLE_MENU');
   const [gameMode, setGameMode] = useState<AppPlayMode>('ai');
   const [difficulty, setDifficulty] = useState<Difficulty>('easy');
+  const [timeChallengeMode, setTimeChallengeMode] = useState<TimeChallengeMode>('off');
+  const [perMoveSeconds, setPerMoveSeconds] = useState<number>(20);
+  const [matchMinutes, setMatchMinutes] = useState<number>(3);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(20);
+  const [timeExpired, setTimeExpired] = useState<boolean>(false);
   const [muted, setMuted] = useState(false);
 
   const [puzzleIndex, setPuzzleIndex] = useState<number>(dailyPuzzleIdx);
@@ -214,12 +230,27 @@ export default function App() {
 
   const isGameEnded =
     gameMode !== 'sandbox' &&
-    (gameState.status === 'checkmate' ||
+    (timeExpired ||
+      gameState.status === 'checkmate' ||
       gameState.status === 'stalemate' ||
       gameState.status === 'draw_insufficient' ||
       gameState.status === 'draw_fifty');
 
   const isAITurn = gameMode === 'ai' && gameState.turn === 'b' && !isGameEnded;
+  const isTimeChallengeActive = gameMode === 'ai' && timeChallengeMode !== 'off';
+  const totalTimerSeconds =
+    timeChallengeMode === 'per_move' ? perMoveSeconds : matchMinutes * 60;
+  const lowTimeThreshold = timeChallengeMode === 'per_move' ? 7 : 20;
+  const isLowTime =
+    isTimeChallengeActive &&
+    screen === 'PLAYING' &&
+    !isGameEnded &&
+    remainingSeconds > 0 &&
+    remainingSeconds <= lowTimeThreshold;
+  const timerPercent =
+    totalTimerSeconds > 0
+      ? Math.max(0, Math.min(100, Math.round((remainingSeconds / totalTimerSeconds) * 100)))
+      : 0;
 
   const legalMovesForSelected = useMemo(() => {
     if (!selectedSquare || screen !== 'PLAYING' || isAITurn) return [];
@@ -297,6 +328,10 @@ export default function App() {
     setSandboxLastArrow(null);
     setSandboxBrush(null);
     setSandboxEraser(false);
+    setTimeExpired(false);
+    setRemainingSeconds(
+      timeChallengeMode === 'per_move' ? perMoveSeconds : matchMinutes * 60
+    );
     setCoachMessage(
       gameMode === 'sandbox'
         ? 'اسحب وأفلت أي قطعة بحرية في أي مربع لمشاهدة مسار حركتها بالأسهم!'
@@ -304,7 +339,14 @@ export default function App() {
     );
     setScreen('PLAYING');
     soundFx.playSelect();
-  }, [gameMode, selectedCategory, startCategoryPuzzle]);
+  }, [
+    gameMode,
+    selectedCategory,
+    startCategoryPuzzle,
+    timeChallengeMode,
+    perMoveSeconds,
+    matchMinutes,
+  ]);
 
   const executeMove = useCallback(
     (move: Move, currentState: GameState) => {
@@ -422,6 +464,19 @@ export default function App() {
       setActiveHint(null);
       setPendingPromotion(null);
 
+      // Reset per-move countdown when player finishes their move
+      if (
+        gameMode === 'ai' &&
+        move.piece.color === 'w' &&
+        timeChallengeMode === 'per_move' &&
+        nextState.status !== 'checkmate' &&
+        nextState.status !== 'stalemate' &&
+        nextState.status !== 'draw_insufficient' &&
+        nextState.status !== 'draw_fifty'
+      ) {
+        setRemainingSeconds(perMoveSeconds);
+      }
+
       const isUnicorn = move.piece.type === 'n';
       const isCapture = Boolean(move.captured);
       const isCheck = nextState.status === 'check' || nextState.status === 'checkmate';
@@ -523,7 +578,15 @@ export default function App() {
         );
       }
     },
-    [gameMode, playerStars, currentPuzzle, solvedPuzzleIds, totalPuzzleStars]
+    [
+      gameMode,
+      playerStars,
+      currentPuzzle,
+      solvedPuzzleIds,
+      totalPuzzleStars,
+      timeChallengeMode,
+      perMoveSeconds,
+    ]
   );
 
   // Auto-reset puzzle position gently after a wrong attempt
@@ -551,6 +614,62 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
   }, [screen, isAITurn, gameState, difficulty, executeMove]);
+
+  // Time Challenge Countdown (runs on the player's turn in AI mode)
+  useEffect(() => {
+    if (
+      screen !== 'PLAYING' ||
+      !isTimeChallengeActive ||
+      isGameEnded ||
+      gameState.turn !== 'w' ||
+      isGuideOpen ||
+      isAchievementsOpen
+    ) {
+      return;
+    }
+
+    const interval = window.setInterval(() => {
+      setRemainingSeconds((prev) => {
+        if (prev <= 1) {
+          return 0;
+        }
+        const next = prev - 1;
+        if (next <= 5) {
+          soundFx.playTimerTick(next <= 3);
+        }
+        return next;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [
+    screen,
+    isTimeChallengeActive,
+    isGameEnded,
+    gameState.turn,
+    isGuideOpen,
+    isAchievementsOpen,
+  ]);
+
+  // Handle Time Challenge expiry cleanly
+  useEffect(() => {
+    if (
+      screen === 'PLAYING' &&
+      isTimeChallengeActive &&
+      remainingSeconds === 0 &&
+      !timeExpired
+    ) {
+      setTimeExpired(true);
+      setPendingPromotion(null);
+      setCoachMessage(
+        timeChallengeMode === 'per_move'
+          ? 'انتهى وقت النقلة! حاول التفكير بسرعة في الجولة القادمة.'
+          : 'انتهى وقت المباراة الكامل! أداء رائع، جرّب جولة جديدة لتتفوق على الزمن!'
+      );
+      soundFx.playTimeUp();
+      setScreen('GAME_OVER');
+    }
+  }, [screen, isTimeChallengeActive, remainingSeconds, timeExpired, timeChallengeMode]);
 
   // Keyboard shortcuts: Enter/Space on Title Screen, Escape to Pause/Resume
   useEffect(() => {
@@ -796,10 +915,14 @@ export default function App() {
     setActiveHint(null);
     setLastEffect(null);
     setPendingPromotion(null);
+    if (isTimeChallengeActive && timeChallengeMode === 'per_move') {
+      setRemainingSeconds(perMoveSeconds);
+    }
+    setTimeExpired(false);
     setScreen('PLAYING');
     setCoachMessage('تم التراجع عن النقلة! جرّب خطوة مختلفة وتعلّم منها.');
     soundFx.playSelect();
-  }, [undoStack, isAITurn, gameMode]);
+  }, [undoStack, isAITurn, gameMode, isTimeChallengeActive, timeChallengeMode, perMoveSeconds]);
 
   const whiteScore = sumMaterial(gameState.capturedByWhite);
   const blackScore = sumMaterial(gameState.capturedByBlack);
@@ -964,34 +1087,123 @@ export default function App() {
                 </button>
               </div>
 
-              {/* AI Difficulty Selector */}
+              {/* AI Difficulty & Time Challenge Selector */}
               {gameMode === 'ai' && (
-                <div className="pt-1 space-y-2">
-                  <p className="text-xs font-bold text-[#6E5C49]">مستوى ذكاء الكمبيوتر</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        { id: 'easy', label: 'مبسط للأطفال' },
-                        { id: 'medium', label: 'متوسط' },
-                        { id: 'hard', label: 'تحدي ذكي' },
-                      ] as { id: Difficulty; label: string }[]
-                    ).map((lvl) => (
-                      <button
-                        key={lvl.id}
-                        type="button"
-                        onClick={() => {
-                          setDifficulty(lvl.id);
-                          soundFx.playSelect();
-                        }}
-                        className={`py-2.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                          difficulty === lvl.id
-                            ? 'bg-[#E15B64] border-[#E15B64] text-white'
-                            : 'bg-[#FAF7F0] border-[#DFD5C0] text-[#4A4238] hover:border-[#B68F63]'
-                        }`}
-                      >
-                        {lvl.label}
-                      </button>
-                    ))}
+                <div className="pt-1 space-y-3">
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-[#6E5C49]">مستوى ذكاء الكمبيوتر</p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'easy', label: 'مبسط للأطفال' },
+                          { id: 'medium', label: 'متوسط' },
+                          { id: 'hard', label: 'تحدي ذكي' },
+                        ] as { id: Difficulty; label: string }[]
+                      ).map((lvl) => (
+                        <button
+                          key={lvl.id}
+                          type="button"
+                          onClick={() => {
+                            setDifficulty(lvl.id);
+                            soundFx.playSelect();
+                          }}
+                          className={`py-2.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                            difficulty === lvl.id
+                              ? 'bg-[#E15B64] border-[#E15B64] text-white'
+                              : 'bg-[#FAF7F0] border-[#DFD5C0] text-[#4A4238] hover:border-[#B68F63]'
+                          }`}
+                        >
+                          {lvl.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Time Challenge Selector */}
+                  <div className="space-y-2 pt-1 border-t border-[#ECE5D3]">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#6E5C49]">
+                        <Timer className="w-3.5 h-3.5 text-[#D97706]" />
+                        <span>تحدي الوقت</span>
+                      </span>
+                      {timeChallengeMode !== 'off' && (
+                        <span className="text-[11px] font-bold text-[#B45309] tabular-nums">
+                          {timeChallengeMode === 'per_move'
+                            ? `${perMoveSeconds} ثانية لكل حركة`
+                            : `${matchMinutes} دقائق للمباراة`}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'off', label: 'بدون مؤقت' },
+                          { id: 'per_move', label: 'لكل حركة' },
+                          { id: 'full_match', label: 'للمباراة' },
+                        ] as { id: TimeChallengeMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setTimeChallengeMode(opt.id);
+                            soundFx.playSelect();
+                          }}
+                          className={`py-2 px-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                            timeChallengeMode === opt.id
+                              ? 'bg-[#F59E0B] border-[#D97706] text-[#2B2620] shadow-sm'
+                              : 'bg-[#FAF7F0] border-[#DFD5C0] text-[#4A4238] hover:border-[#B68F63]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {timeChallengeMode === 'per_move' && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {[15, 20, 30].map((secs) => (
+                          <button
+                            key={secs}
+                            type="button"
+                            onClick={() => {
+                              setPerMoveSeconds(secs);
+                              soundFx.playSelect();
+                            }}
+                            className={`py-1.5 px-2 rounded-lg text-xs font-bold border tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
+                              perMoveSeconds === secs
+                                ? 'bg-[#FEF6E6] border-[#F59E0B] text-[#92400E]'
+                                : 'bg-[#FAF7F0] border-[#E5DEC9] text-[#6E5C49] hover:border-[#B68F63]'
+                            }`}
+                          >
+                            {secs} ثانية
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {timeChallengeMode === 'full_match' && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {[2, 3, 5].map((mins) => (
+                          <button
+                            key={mins}
+                            type="button"
+                            onClick={() => {
+                              setMatchMinutes(mins);
+                              soundFx.playSelect();
+                            }}
+                            className={`py-1.5 px-2 rounded-lg text-xs font-bold border tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
+                              matchMinutes === mins
+                                ? 'bg-[#FEF6E6] border-[#F59E0B] text-[#92400E]'
+                                : 'bg-[#FAF7F0] border-[#E5DEC9] text-[#6E5C49] hover:border-[#B68F63]'
+                            }`}
+                          >
+                            {mins} دقائق
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1282,6 +1494,8 @@ export default function App() {
                 ? playerStars.w
                 : playerStars.b
             }
+            timerSeconds={isTimeChallengeActive && flipped ? remainingSeconds : null}
+            lowTimeActive={isLowTime && flipped}
           />
 
           <ChessBoard
@@ -1300,6 +1514,7 @@ export default function App() {
             lastEffect={lastEffect}
             freePlayMode={gameMode === 'sandbox'}
             sandboxArrows={sandboxArrows}
+            lowTimeActive={isLowTime}
             onSquareClick={handleSquareClick}
             onPieceDrop={handleSandboxMove}
             onPaletteDrop={handleSandboxPlacePiece}
@@ -1326,6 +1541,8 @@ export default function App() {
                 ? playerStars.b
                 : playerStars.w
             }
+            timerSeconds={isTimeChallengeActive && !flipped ? remainingSeconds : null}
+            lowTimeActive={isLowTime && !flipped}
           />
         </section>
 
@@ -1659,6 +1876,75 @@ export default function App() {
             })()
           ) : (
             <>
+              {/* Time Challenge Countdown Card (AI Mode) */}
+              {isTimeChallengeActive && (
+                <div
+                  className={`relative overflow-hidden rounded-xl border-2 p-3.5 transition-colors space-y-2 ${
+                    isLowTime
+                      ? 'bg-gradient-to-br from-[#FFF4D6] via-[#FFE8D6] to-[#FDE2E4] border-[#F59E0B] shadow-sm'
+                      : 'bg-[#F8F5EE] border-[#E5DEC9]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#92400E]">
+                      <Hourglass
+                        className={`w-4 h-4 text-[#D97706] ${
+                          isLowTime ? 'animate-timer-star-dance' : ''
+                        }`}
+                      />
+                      <span>
+                        {timeChallengeMode === 'per_move'
+                          ? 'تحدي الوقت · لكل حركة'
+                          : 'تحدي الوقت · للمباراة'}
+                      </span>
+                    </div>
+
+                    <div
+                      className={`inline-flex items-center gap-1.5 font-display text-lg font-extrabold tabular-nums ${
+                        isLowTime
+                          ? 'text-[#C81E1E] animate-timer-cheer-pulse'
+                          : 'text-[#2B2620]'
+                      }`}
+                      dir="ltr"
+                    >
+                      {isLowTime && (
+                        <Sparkles className="w-4 h-4 text-[#F59E0B] animate-timer-star-dance" />
+                      )}
+                      <span>{formatCountdown(remainingSeconds)}</span>
+                    </div>
+                  </div>
+
+                  {/* Progress Track */}
+                  <div className="w-full h-2.5 rounded-full bg-[#E6DEC8] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        isLowTime
+                          ? 'bg-gradient-to-r from-[#F59E0B] via-[#EC4899] to-[#E15B64]'
+                          : 'bg-[#5B4FE9]'
+                      }`}
+                      style={{ width: `${timerPercent}%` }}
+                    />
+                  </div>
+
+                  {isLowTime ? (
+                    <div className="flex items-center justify-between text-[11px] font-bold text-[#92400E]">
+                      <span className="inline-flex items-center gap-1">
+                        <Star className="w-3.5 h-3.5 fill-[#F59E0B] text-[#D97706] animate-timer-star-dance" />
+                        <span>هيا يا بطل! أسرع بنقلة ذكية قبل انتهاء الوقت!</span>
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] font-medium text-[#6E5C49]">
+                      {isAITurn
+                        ? 'المؤقت متوقف ريثما يفكر الكمبيوتر...'
+                        : timeChallengeMode === 'per_move'
+                        ? 'يتجدد المؤقت مع كل حركة جديدة تقوم بها.'
+                        : 'يعمل المؤقت فقط خلال دورك للتفكير.'}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Coach Feedback Message */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-bold text-[#6E5C49]">
@@ -1885,12 +2171,14 @@ export default function App() {
         >
           <div className="w-full max-w-md bg-[#FFFDF7] border-2 border-[#D8B994] rounded-2xl p-7 shadow-2xl text-center space-y-5">
             <div className="w-16 h-16 mx-auto rounded-2xl bg-[#FEF6E6] border border-[#F3D19E] flex items-center justify-center text-[#F59E0B]">
-              <Trophy className="w-9 h-9" />
+              {timeExpired ? <Hourglass className="w-9 h-9" /> : <Trophy className="w-9 h-9" />}
             </div>
 
             <div className="space-y-1.5">
               <h2 className="font-display text-3xl font-extrabold text-[#2B2620]">
-                {gameState.status === 'checkmate'
+                {timeExpired
+                  ? 'انتهى الوقت!'
+                  : gameState.status === 'checkmate'
                   ? gameState.winner === 'w'
                     ? 'فاز الأبيض!'
                     : 'فاز الأسود!'
@@ -1985,6 +2273,8 @@ interface PlayerStripProps {
   captured: Piece[];
   lead: number;
   stars: number | null;
+  timerSeconds?: number | null;
+  lowTimeActive?: boolean;
 }
 
 const PlayerStrip: React.FC<PlayerStripProps> = ({
@@ -1995,11 +2285,15 @@ const PlayerStrip: React.FC<PlayerStripProps> = ({
   captured,
   lead,
   stars,
+  timerSeconds = null,
+  lowTimeActive = false,
 }) => {
   return (
     <div
       className={`w-full max-w-[min(86vw,620px)] lg:max-w-[min(66vh,620px)] xl:max-w-[min(74vh,640px)] flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl border transition-colors ${
-        isActive
+        lowTimeActive
+          ? 'bg-[#FFF7E6] border-[#F59E0B] shadow-sm'
+          : isActive
           ? 'bg-[#FFFDF7] border-[#5B4FE9] shadow-sm'
           : 'bg-[#F4EFE3] border-[#E2D9C5] text-[#5E5448]'
       }`}
@@ -2016,8 +2310,21 @@ const PlayerStrip: React.FC<PlayerStripProps> = ({
         )}
       </div>
 
-      {/* Stars, Captured Pieces & Material Advantage */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Timer, Stars, Captured Pieces & Material Advantage */}
+      <div className="flex items-center gap-2.5 shrink-0">
+        {timerSeconds !== null && (
+          <span
+            className={`inline-flex items-center gap-1 text-xs sm:text-sm font-bold tabular-nums ${
+              lowTimeActive
+                ? 'text-[#C81E1E] animate-timer-cheer-pulse'
+                : 'text-[#4338CA]'
+            }`}
+            dir="ltr"
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>{formatCountdown(timerSeconds)}</span>
+          </span>
+        )}
         {stars !== null && (
           <span className="inline-flex items-center gap-1 text-xs font-bold text-[#B45309] tabular-nums">
             <Star className="w-3.5 h-3.5 fill-[#F59E0B] text-[#D97706]" />

@@ -25,6 +25,7 @@ interface ChessBoardProps {
   lastEffect: MoveEffectEvent | null;
   freePlayMode?: boolean;
   sandboxArrows?: SandboxArrow[];
+  lowTimeActive?: boolean;
   onSquareClick: (r: number, c: number) => void;
   onPieceDrop?: (from: Square, to: Square) => void;
   onPaletteDrop?: (type: PieceType, color: Color, to: Square) => void;
@@ -41,6 +42,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   lastEffect,
   freePlayMode = false,
   sandboxArrows = [],
+  lowTimeActive = false,
   onSquareClick,
   onPieceDrop,
   onPaletteDrop,
@@ -115,8 +117,21 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   return (
     <div className="relative w-full max-w-[min(86vw,620px)] lg:max-w-[min(66vh,620px)] xl:max-w-[min(74vh,640px)] aspect-square select-none mx-auto">
+      {/* Cheerful golden-coral halo when Time Challenge countdown is nearing zero */}
+      {lowTimeActive && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-1.5 rounded-[22px] bg-gradient-to-tr from-[#F59E0B]/45 via-[#E15B64]/35 to-[#5B4FE9]/40 animate-timer-glow"
+        />
+      )}
       {/* Warm wooden outer board frame */}
-      <div className="w-full h-full p-2.5 sm:p-3.5 rounded-2xl bg-[#D8B994] border-2 border-[#B68F63] shadow-[0_14px_34px_rgba(74,55,40,0.16)]">
+      <div
+        className={`relative w-full h-full p-2.5 sm:p-3.5 rounded-2xl border-2 transition-colors shadow-[0_14px_34px_rgba(74,55,40,0.16)] ${
+          lowTimeActive
+            ? 'bg-[#E4C28E] border-[#F59E0B]'
+            : 'bg-[#D8B994] border-[#B68F63]'
+        }`}
+      >
         <div
           dir="ltr"
           onDragLeave={() => setDragOverSq(null)}
